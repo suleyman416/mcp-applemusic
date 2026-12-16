@@ -3,9 +3,8 @@
 [![Glama Score](https://glama.ai/mcp/servers/suleyman416/mcp-applemusic/badges/score.svg)](https://glama.ai/mcp/servers/suleyman416/mcp-applemusic)
 [![M8ven Score](https://m8ven.ai/badge/mcp/suleyman416-mcp-applemusic-flnqtd?v=d6196bf00343aab3f85048ade9c002a1)](https://m8ven.ai/mcp/suleyman416-mcp-applemusic-flnqtd)
 [![Agensi Skill](https://img.shields.io/badge/Agensi-5.0%20%E2%98%85%20(Verified)-7952eb.svg)](https://agensi.io/skills/apple-music-dj-controller)
-[![Quality: Tier A](https://img.shields.io/badge/Quality-Tier%20A%20(4.5%2F5)-00d992.svg)](https://glama.ai/mcp/servers/suleyman416/mcp-applemusic/score)
-[![Maintenance: Grade B](https://img.shields.io/badge/Maintenance-Grade%20B-f5a623.svg)](https://glama.ai/mcp/servers/suleyman416/mcp-applemusic/score)
-[![License: MIT](https://img.shields.io/badge/License-MIT%20(Grade%20A)-37a169.svg)](https://opensource.org/licenses/MIT)
+[![CI Tests](https://github.com/suleyman416/mcp-applemusic/actions/workflows/ci.yml/badge.svg)](https://github.com/suleyman416/mcp-applemusic/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-37a169.svg)](https://opensource.org/licenses/MIT)
 [![Tools](https://img.shields.io/badge/Tools-74%20Available-blue.svg)](#complete-suite-of-74-tools)
 
 A comprehensive FastMCP server for controlling Apple Music on macOS with AI agents.
