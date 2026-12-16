@@ -324,6 +324,34 @@ class TestRunAppleScriptSecurity(unittest.TestCase):
         for val in ['x" & (do shell script "id") --', '\\"end tell', '-flag', 'line1\nline2']:
             self.assertEqual(mcp_am.run_applescript(echo_script, [val]), val)
 
+    def test_readonly_tools_have_no_subprocess_or_db_writes(self):
+        import ast
+        src = Path(mcp_am.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef):
+                for dec in node.decorator_list:
+                    dec_src = ast.get_source_segment(src, dec) or ""
+                    if "readOnlyHint=True" in dec_src:
+                        fn_src = ast.get_source_segment(src, node) or ""
+                        self.assertNotIn("run_applescript", fn_src, msg=f"{node.name} calls run_applescript with readOnlyHint=True")
+                        self.assertNotIn("subprocess", fn_src, msg=f"{node.name} uses subprocess with readOnlyHint=True")
+                        self.assertNotIn("_init_db", fn_src, msg=f"{node.name} calls _init_db with readOnlyHint=True")
+
+    def test_readonly_analytics_do_not_create_db(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            missing_db = Path(tmpdir) / "nonexistent_history.db"
+            orig_db = mcp_am.DB_PATH
+            try:
+                mcp_am.DB_PATH = missing_db
+                self.assertIn("No listening journal data", mcp_am.itunes_get_monthly_replay(2026, 8))
+                self.assertIn("No listening history", mcp_am.itunes_get_listening_history(10))
+                self.assertIn("No listening data", mcp_am.itunes_get_listening_stats_by_date("2026-08-01", "2026-08-31"))
+                self.assertIn("Not enough listening journal data", mcp_am.itunes_get_listening_personality())
+                self.assertFalse(missing_db.exists())
+            finally:
+                mcp_am.DB_PATH = orig_db
+
 
 if __name__ == "__main__":
     unittest.main()

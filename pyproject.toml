@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "apple-music-mcp"
-version = "0.2.5"
+version = "0.2.6"
 description = "A comprehensive 74-tool FastMCP server for Apple Music on macOS with autonomous tokenless DJ daemon, DJ energy mixes, multi-room AirPlay, Spotify/M3U playlist importers, listening journal, and Apple Replay analytics."
 readme = "README.md"
 license = { text = "MIT" }
@@ -39,7 +39,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence"
 ]
 requires-python = ">=3.13"
-dependencies = ["mcp>=1.2.1,<2.0.0"]
+dependencies = ["mcp>=1.30.0,<2.0.0"]
 
 [project.urls]
 Homepage = "https://github.com/suleyman416/mcp-applemusic"

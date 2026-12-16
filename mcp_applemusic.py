@@ -95,6 +95,21 @@ def _init_db():
     conn.close()
 
 
+def _connect_readonly_db() -> Optional[sqlite3.Connection]:
+    """Open the listening journal SQLite DB in read-only mode if initialized."""
+    if not DB_PATH.exists():
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{DB_PATH.as_posix()}?mode=ro", uri=True)
+        row = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='plays'").fetchone()
+        if not row:
+            conn.close()
+            return None
+        return conn
+    except sqlite3.Error:
+        return None
+
+
 def _split_artists(artist_str: str, track_title: str = "") -> list:
     """
     Split collaborative artist strings (e.g. 'Dave & Kano', 'Dave, Burna Boy', 'Headie One feat. Dave')
@@ -291,7 +306,7 @@ def itunes_previous() -> str:
     return run_applescript(script)
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_search(query: str) -> str:
     """
     Search the Music library for tracks whose names contain the given query.
@@ -443,7 +458,7 @@ def itunes_add_to_playlist(song: str, playlist: str) -> str:
     return run_applescript(script, [song, playlist])
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_list_playlists() -> str:
     """
     List all playlists in the Music library with their track counts.
@@ -465,7 +480,7 @@ def itunes_list_playlists() -> str:
     return run_applescript(script)
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_get_playlist_tracks(playlist: str) -> str:
     """
     Get all tracks in a named playlist.
@@ -494,7 +509,7 @@ def itunes_get_playlist_tracks(playlist: str) -> str:
     return run_applescript(script, [playlist])
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_current_track() -> str:
     """Get information about the currently playing track."""
     script = """
@@ -574,7 +589,7 @@ def itunes_rate_track(stars: int) -> str:
     return run_applescript(script)
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
 def itunes_get_lyrics(song: str = "") -> str:
     """
     Get lyrics for the currently playing track (or search lyrics for any song by title/artist).
@@ -657,7 +672,7 @@ def itunes_seek(seconds: int) -> str:
     return run_applescript(script)
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_get_position() -> str:
     """Get elapsed time and total duration for the currently playing track."""
     script = """
@@ -678,7 +693,7 @@ def itunes_get_position() -> str:
     return run_applescript(script)
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_list_devices() -> str:
     """List all available AirPlay audio output devices and their selection state."""
     script = """
@@ -723,7 +738,7 @@ def itunes_set_device(device_name: str) -> str:
     return run_applescript(script, [device_name])
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_export_playlist(playlist: str, format: str = "json") -> str:
     """
     Export all tracks in a named playlist to JSON, CSV, or Markdown.
@@ -924,7 +939,7 @@ def itunes_import_m3u(file_path: str, playlist_name: str = "") -> str:
     return "\n".join(summary)
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_get_playlist_summary(playlist: str = "") -> str:
     """
     Get a comprehensive statistical summary of a playlist: total tracks, runtime, top artists, and most played tracks.
@@ -1025,7 +1040,7 @@ def itunes_get_playlist_summary(playlist: str = "") -> str:
     return "\n".join(out)
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_get_stats() -> str:
     """Generate analytics summary of the Music library (total tracks, playlists, favorites, and hours)."""
     script = """
@@ -1569,7 +1584,6 @@ def itunes_get_monthly_replay(year: int = 0, month: int = 0) -> str:
     Returns:
         Formatted summary with total listening time, play count, skip rate, top artists, top songs, and top albums.
     """
-    _init_db()
     now = datetime.datetime.now()
     y = year if year > 0 else now.year
     m = month if month > 0 else now.month
@@ -1585,7 +1599,9 @@ def itunes_get_monthly_replay(year: int = 0, month: int = 0) -> str:
 
     month_name = datetime.date(y, m, 1).strftime("%B %Y")
 
-    conn = sqlite3.connect(DB_PATH)
+    conn = _connect_readonly_db()
+    if conn is None:
+        return f"No listening journal data recorded yet for {month_name}."
     c = conn.cursor()
 
     # 1. Fetch raw play rows for the month
@@ -1678,9 +1694,10 @@ def itunes_get_listening_history(limit: int = 20, artist: str = "") -> str:
         limit: Number of recent tracks to return (default 20, max 100).
         artist: Optional filter to see history for a specific artist.
     """
-    _init_db()
     safe_limit = min(max(1, limit), 100)
-    conn = sqlite3.connect(DB_PATH)
+    conn = _connect_readonly_db()
+    if conn is None:
+        return "No listening history entries recorded yet."
     c = conn.cursor()
 
     if artist.strip():
@@ -1724,7 +1741,6 @@ def itunes_get_listening_stats_by_date(start_date: str = "", end_date: str = "")
         start_date: Start date in 'YYYY-MM-DD' format (e.g. '2026-08-01'). Defaults to 7 days ago if empty.
         end_date: End date in 'YYYY-MM-DD' format (e.g. '2026-08-19'). Defaults to today if empty.
     """
-    _init_db()
     now = datetime.datetime.now()
     if not end_date.strip():
         end_date_str = (now + datetime.timedelta(days=1)).strftime("%Y-%m-%d 00:00:00")
@@ -1740,7 +1756,9 @@ def itunes_get_listening_stats_by_date(start_date: str = "", end_date: str = "")
         start_date_str = f"{start_date.strip()} 00:00:00"
         start_label = start_date.strip()
 
-    conn = sqlite3.connect(DB_PATH)
+    conn = _connect_readonly_db()
+    if conn is None:
+        return f"No listening data recorded between {start_label} and {end_label}."
     c = conn.cursor()
 
     c.execute("""
@@ -1942,7 +1960,7 @@ def itunes_log_current_play() -> str:
 
 # --- Audio Technicals & Quality Tools ---
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_get_track_audio_info(song: str = "") -> str:
     """
     Get technical audio quality information (bitrate, sample rate, BPM, cloud status, format, volume adjustment).
@@ -2093,7 +2111,7 @@ def itunes_set_track_volume_adjustment(adjustment: int, song: str = "") -> str:
 
 # --- Deep Tagging & Metadata Editor Tools ---
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_get_track_metadata(song: str = "") -> str:
     """
     Inspect comprehensive metadata for a track (genre, composer, comment, track/disc numbers, compilation, date added, unplayed).
@@ -2259,7 +2277,7 @@ def itunes_rate_album(stars: int) -> str:
 
 # --- Artwork Management Tool ---
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_get_artwork_info(song: str = "") -> str:
     """
     Get information about attached album artwork for a track.
@@ -2398,7 +2416,7 @@ def itunes_open_location(url: str) -> str:
     return run_applescript(script, [url.strip()])
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_get_stream_info() -> str:
     """
     Get live stream station title and URL when listening to live/internet radio or Apple Music 1.
@@ -2505,7 +2523,7 @@ def itunes_set_playlist_description(playlist: str, description: str) -> str:
 
 # --- UI & Window Management Tools ---
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_get_selected_tracks() -> str:
     """
     Get a list of tracks currently selected/highlighted by the user in the Music app window.
@@ -2677,7 +2695,7 @@ def itunes_import_from_spotify(playlist_url: str, playlist_name: str = "") -> st
         return f"Error importing Spotify playlist: {str(e)}"
 
 
-@mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True))
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True))
 def itunes_generate_share_link(song: str = "") -> str:
     """
     Generate a universal share link (song.link) for friends on Spotify, YouTube, Tidal, etc.
@@ -2850,8 +2868,9 @@ def itunes_get_listening_personality() -> str:
     """
     Generate an AI analytical breakdown of your listening habits, signature artists, peak listening hours, and skip patterns.
     """
-    _init_db()
-    conn = sqlite3.connect(DB_PATH)
+    conn = _connect_readonly_db()
+    if conn is None:
+        return "Not enough listening journal data recorded yet to analyze personality."
     c = conn.cursor()
     c.execute("SELECT COUNT(*), SUM(played_sec), SUM(CASE WHEN skipped = 1 THEN 1 ELSE 0 END) FROM plays")
     total_plays, total_sec, skips = c.fetchone()
