@@ -57,11 +57,16 @@ class RateLimiter:
 _network_rate_limiter = RateLimiter(max_calls=5, period_seconds=1.0)
 
 
-def run_applescript(script: str) -> str:
+def run_applescript(script: str, args: Optional[List[str]] = None) -> str:
     """Execute an AppleScript command via osascript and return its output."""
     if sys.platform != "darwin":
         return "Error: AppleScript is only supported on macOS."
-    result = subprocess.run(["osascript", "-e", script], capture_output=True, text=True)
+    cmd = ["osascript", "-e", script]
+    if args:
+        safe_args = [str(a).replace("\x00", "") for a in args]
+        cmd.append("--")
+        cmd.extend(safe_args)
+    result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
         return f"Error: {result.stderr.strip()}"
     return result.stdout.strip()
@@ -292,17 +297,20 @@ def itunes_search(query: str) -> str:
     Search the Music library for tracks whose names contain the given query.
     Returns a list of tracks formatted as "Track Name - Artist".
     """
-    script = f"""
-    tell application "Music"
-        set results to search playlist "Library" for "{query}"
-        set output to ""
-        repeat with t in results
-            set output to output & name of t & " - " & artist of t & "\n"
-        end repeat
-        return output
-    end tell
+    script = """
+    on run argv
+        set q to item 1 of argv
+        tell application "Music"
+            set results to search playlist "Library" for q
+            set output to ""
+            repeat with t in results
+                set output to output & name of t & " - " & artist of t & "\n"
+            end repeat
+            return output
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [query])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=False, openWorldHint=True))
@@ -350,34 +358,40 @@ def itunes_play_song(song: str) -> str:
     Search for and play a specific song by name.
     Plays the first matching track found in the library.
     """
-    script = f"""
-    tell application "Music"
-        set results to search playlist "Library" for "{song}"
-        if results is not {{}} then
-            play item 1 of results
-            return "Now playing: " & name of item 1 of results & " - " & artist of item 1 of results
-        else
-            return "No tracks found matching: {song}"
-        end if
-    end tell
+    script = """
+    on run argv
+        set q to item 1 of argv
+        tell application "Music"
+            set results to search playlist "Library" for q
+            if results is not {} then
+                play item 1 of results
+                return "Now playing: " & name of item 1 of results & " - " & artist of item 1 of results
+            else
+                return "No tracks found matching: " & q
+            end if
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [song])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
 def itunes_create_playlist(name: str) -> str:
     """Create a new playlist in Music with the given name."""
-    script = f"""
-    tell application "Music"
-        if not (exists playlist "{name}") then
-            make new playlist with properties {{name:"{name}"}}
-            return "Created playlist: {name}"
-        else
-            return "Playlist already exists: {name}"
-        end if
-    end tell
+    script = """
+    on run argv
+        set pName to item 1 of argv
+        tell application "Music"
+            if not (exists playlist pName) then
+                make new playlist with properties {name:pName}
+                return "Created playlist: " & pName
+            else
+                return "Playlist already exists: " & pName
+            end if
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [name])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
@@ -397,33 +411,36 @@ def itunes_add_to_playlist(song: str, playlist: str) -> str:
     Returns:
         A status message indicating which track was added, or an error if not found.
     """
-    script = f"""
-    tell application "Music"
-        set targetPlaylist to playlist "{playlist}"
-        set searchTerm to "{song}"
-        set seen to {{}}
+    script = """
+    on run argv
+        set searchTerm to item 1 of argv
+        set pName to item 2 of argv
+        tell application "Music"
+            set targetPlaylist to playlist pName
+            set seen to {}
 
-        -- Search across all user playlists to handle iCloud/subscription tracks
-        repeat with p in (every user playlist)
-            try
-                set allTracks to tracks of p
-                repeat with t in allTracks
-                    set tid to database ID of t as string
-                    if seen does not contain tid then
-                        set end of seen to tid
-                        if (name of t) contains searchTerm then
-                            duplicate t to targetPlaylist
-                            return "Added: " & name of t & " - " & artist of t
+            -- Search across all user playlists to handle iCloud/subscription tracks
+            repeat with p in (every user playlist)
+                try
+                    set allTracks to tracks of p
+                    repeat with t in allTracks
+                        set tid to database ID of t as string
+                        if seen does not contain tid then
+                            set end of seen to tid
+                            if (name of t) contains searchTerm then
+                                duplicate t to targetPlaylist
+                                return "Added: " & name of t & " - " & artist of t
+                            end if
                         end if
-                    end if
-                end repeat
-            end try
-        end repeat
+                    end repeat
+                end try
+            end repeat
 
-        return "Not found: " & searchTerm
-    end tell
+            return "Not found: " & searchTerm
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [song, playlist])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -459,19 +476,22 @@ def itunes_get_playlist_tracks(playlist: str) -> str:
     Returns:
         A newline-separated list of tracks formatted as "Track Name - Artist".
     """
-    script = f"""
-    tell application "Music"
-        if not (exists playlist "{playlist}") then
-            return "Playlist not found: {playlist}"
-        end if
-        set output to ""
-        repeat with t in (tracks of playlist "{playlist}")
-            set output to output & name of t & " - " & artist of t & "\\n"
-        end repeat
-        return output
-    end tell
+    script = """
+    on run argv
+        set pName to item 1 of argv
+        tell application "Music"
+            if not (exists playlist pName) then
+                return "Playlist not found: " & pName
+            end if
+            set output to ""
+            repeat with t in (tracks of playlist pName)
+                set output to output & name of t & " - " & artist of t & "\\n"
+            end repeat
+            return output
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [playlist])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -493,9 +513,10 @@ def itunes_current_track() -> str:
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
 def itunes_set_volume(volume: int) -> str:
     """Set the Music app volume (0-100)."""
-    if not 0 <= volume <= 100:
+    vol = int(volume)
+    if not 0 <= vol <= 100:
         return "Error: Volume must be between 0 and 100."
-    script = f'tell application "Music" to set sound volume to {volume}'
+    script = f'tell application "Music" to set sound volume to {vol}'
     return run_applescript(script)
 
 
@@ -535,15 +556,16 @@ def itunes_rate_track(stars: int) -> str:
     Args:
         stars: Rating from 1 (lowest) to 5 (highest), or 0 to clear rating.
     """
-    if not 0 <= stars <= 5:
+    stars_int = int(stars)
+    if not 0 <= stars_int <= 5:
         return "Error: Rating stars must be between 0 and 5."
-    rating_val = stars * 20
+    rating_val = stars_int * 20
     script = f"""
     tell application "Music"
         if player state is playing then
             set t to current track
             set rating of t to {rating_val}
-            return "Set rating to " & {stars} & " star(s) for: " & name of t & " - " & artist of t
+            return "Set rating to " & {stars_int} & " star(s) for: " & name of t & " - " & artist of t
         else
             return "Music is not currently playing."
         end if
@@ -619,13 +641,14 @@ def itunes_seek(seconds: int) -> str:
     Args:
         seconds: Position in seconds from the start of the song.
     """
-    if seconds < 0:
+    sec_int = int(seconds)
+    if sec_int < 0:
         return "Error: Seconds must be 0 or positive."
     script = f"""
     tell application "Music"
         if player state is playing then
-            set player position to {seconds}
-            return "Jumped to " & {seconds} & "s in: " & name of current track
+            set player position to {sec_int}
+            return "Jumped to " & {sec_int} & "s in: " & name of current track
         else
             return "Music is not currently playing."
         end if
@@ -684,17 +707,20 @@ def itunes_set_device(device_name: str) -> str:
     Args:
         device_name: The exact name of the AirPlay device.
     """
-    script = f"""
-    tell application "Music"
-        try
-            set selected of (first AirPlay device whose name is "{device_name}") to true
-            return "Selected AirPlay device: {device_name}"
-        on error
-            return "AirPlay device not found: {device_name}"
-        end try
-    end tell
+    script = """
+    on run argv
+        set dName to item 1 of argv
+        tell application "Music"
+            try
+                set selected of (first AirPlay device whose name is dName) to true
+                return "Selected AirPlay device: " & dName
+            on error
+                return "AirPlay device not found: " & dName
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [device_name])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -706,19 +732,22 @@ def itunes_export_playlist(playlist: str, format: str = "json") -> str:
         playlist: The name of the playlist to export.
         format: Export format: 'json', 'csv', or 'markdown' (default 'json').
     """
-    script = f"""
-    tell application "Music"
-        if not (exists playlist "{playlist}") then
-            return "Playlist not found: {playlist}"
-        end if
-        set output to ""
-        repeat with t in (tracks of playlist "{playlist}")
-            set output to output & (name of t) & "|||" & (artist of t) & "|||" & (album of t) & "\n"
-        end repeat
-        return output
-    end tell
+    script = """
+    on run argv
+        set pName to item 1 of argv
+        tell application "Music"
+            if not (exists playlist pName) then
+                return "Playlist not found: " & pName
+            end if
+            set output to ""
+            repeat with t in (tracks of playlist pName)
+                set output to output & (name of t) & "|||" & (artist of t) & "|||" & (album of t) & "\n"
+            end repeat
+            return output
+        end tell
+    end run
     """
-    raw = run_applescript(script)
+    raw = run_applescript(script, [playlist])
     if raw.startswith("Playlist not found") or raw.startswith("Error:"):
         return raw
 
@@ -769,7 +798,6 @@ def itunes_import_m3u(file_path: str, playlist_name: str = "") -> str:
         return f"Error: File not found at '{file_path}'"
 
     target_playlist = playlist_name.strip() if playlist_name.strip() else path.stem
-    target_playlist_esc = target_playlist.replace('"', '\\"')
 
     try:
         content = path.read_text(encoding="utf-8", errors="ignore")
@@ -813,14 +841,17 @@ def itunes_import_m3u(file_path: str, playlist_name: str = "") -> str:
     if not parsed_tracks:
         return f"No tracks could be parsed from '{path.name}'."
 
-    create_script = f"""
-    tell application "Music"
-        if not (exists playlist "{target_playlist_esc}") then
-            make new playlist with properties {{name:"{target_playlist_esc}"}}
-        end if
-    end tell
+    create_script = """
+    on run argv
+        set pName to item 1 of argv
+        tell application "Music"
+            if not (exists playlist pName) then
+                make new playlist with properties {name:pName}
+            end if
+        end tell
+    end run
     """
-    run_applescript(create_script)
+    run_applescript(create_script, [target_playlist])
 
     added_count = 0
     missing_tracks = []
@@ -828,43 +859,48 @@ def itunes_import_m3u(file_path: str, playlist_name: str = "") -> str:
     for t_name, a_name, file_on_disk in parsed_tracks:
         added = False
         if file_on_disk:
-            f_esc = file_on_disk.replace('"', '\\"')
-            add_file_script = f"""
-            tell application "Music"
-                try
-                    add POSIX file "{f_esc}" to playlist "{target_playlist_esc}"
-                    return "ADDED"
-                on error
-                    return "ERROR"
-                end try
-            end tell
+            add_file_script = """
+            on run argv
+                set fPath to item 1 of argv
+                set pName to item 2 of argv
+                tell application "Music"
+                    try
+                        add (POSIX file fPath) to playlist pName
+                        return "ADDED"
+                    on error
+                        return "ERROR"
+                    end try
+                end tell
+            end run
             """
-            res = run_applescript(add_file_script)
+            res = run_applescript(add_file_script, [file_on_disk, target_playlist])
             if res == "ADDED":
                 added_count += 1
                 added = True
 
         if not added and t_name:
-            t_esc = t_name.replace('"', '\\"')
-            add_lib_script = f"""
-            tell application "Music"
-                set p to playlist "{target_playlist_esc}"
-                set sName to "{t_esc}"
-                repeat with userP in (every user playlist)
-                    if name of userP is not "{target_playlist_esc}" then
-                        try
-                            set tList to (every track of userP whose name contains sName)
-                            if tList is not {{}} then
-                                duplicate item 1 of tList to p
-                                return "ADDED"
-                            end if
-                        end try
-                    end if
-                end repeat
-                return "NOT_FOUND"
-            end tell
+            add_lib_script = """
+            on run argv
+                set pName to item 1 of argv
+                set sName to item 2 of argv
+                tell application "Music"
+                    set p to playlist pName
+                    repeat with userP in (every user playlist)
+                        if name of userP is not pName then
+                            try
+                                set tList to (every track of userP whose name contains sName)
+                                if tList is not {} then
+                                    duplicate item 1 of tList to p
+                                    return "ADDED"
+                                end if
+                            end try
+                        end if
+                    end repeat
+                    return "NOT_FOUND"
+                end tell
+            end run
             """
-            res = run_applescript(add_lib_script)
+            res = run_applescript(add_lib_script, [target_playlist, t_name])
             if res == "ADDED":
                 added_count += 1
                 added = True
@@ -896,43 +932,47 @@ def itunes_get_playlist_summary(playlist: str = "") -> str:
     Args:
         playlist: The name of the playlist to inspect. If empty, uses the currently active/selected playlist.
     """
-    p_name_esc = playlist.replace('"', '\\"') if playlist else ""
-    target_clause = f'playlist "{p_name_esc}"' if playlist else 'current playlist'
-
-    script = f"""
-    tell application "Music"
-        try
-            set p to {target_clause}
-            set pName to name of p
-            set pTracks to tracks of p
-            set tCount to count of pTracks
-            set pDur to duration of p as integer
-            set pDesc to ""
+    script = """
+    on run argv
+        set pNameArg to item 1 of argv
+        tell application "Music"
             try
-                set pDesc to description of p
-            end try
-
-            set trackData to {{}}
-            repeat with t in pTracks
-                set tName to name of t
-                set tArtist to artist of t
-                set tTime to time of t
-                set pCount to (played count of t)
-                set pDate to ""
+                if pNameArg is not "" then
+                    set p to playlist pNameArg
+                else
+                    set p to current playlist
+                end if
+                set pName to name of p
+                set pTracks to tracks of p
+                set tCount to count of pTracks
+                set pDur to duration of p as integer
+                set pDesc to ""
                 try
-                    set pDate to (played date of t) as string
+                    set pDesc to description of p
                 end try
-                set end of trackData to (tName & "|||" & tArtist & "|||" & tTime & "|||" & (pCount as string) & "|||" & pDate)
-            end repeat
 
-            set AppleScript's text item delimiters to "###"
-            return (pName & ":::" & (tCount as string) & ":::" & (pDur as string) & ":::" & pDesc & ":::" & (trackData as string))
-        on error
-            return "Error: Playlist not found or no active playlist."
-        end try
-    end tell
+                set trackData to {}
+                repeat with t in pTracks
+                    set tName to name of t
+                    set tArtist to artist of t
+                    set tTime to time of t
+                    set pCount to (played count of t)
+                    set pDate to ""
+                    try
+                        set pDate to (played date of t) as string
+                    end try
+                    set end of trackData to (tName & "|||" & tArtist & "|||" & tTime & "|||" & (pCount as string) & "|||" & pDate)
+                end repeat
+
+                set AppleScript's text item delimiters to "###"
+                return (pName & ":::" & (tCount as string) & ":::" & (pDur as string) & ":::" & pDesc & ":::" & (trackData as string))
+            on error
+                return "Error: Playlist not found or no active playlist."
+            end try
+        end tell
+    end run
     """
-    raw = run_applescript(script)
+    raw = run_applescript(script, [playlist])
     if raw.startswith("Error:") or not raw.strip():
         return f"Error: Could not retrieve summary for playlist '{playlist}'."
 
@@ -1021,31 +1061,36 @@ def itunes_move_playlist_track(playlist: str, from_index: int, to_index: int) ->
         from_index: The current 1-indexed position of the track to move.
         to_index: The target 1-indexed position to move the track to.
     """
-    if from_index < 1 or to_index < 1:
+    from_idx = int(from_index)
+    to_idx = int(to_index)
+    if from_idx < 1 or to_idx < 1:
         return "Error: Position indices must be 1 or greater."
     script = f"""
-    tell application "Music"
-        if not (exists playlist "{playlist}") then
-            return "Playlist not found: {playlist}"
-        end if
-        set totalT to count of tracks of playlist "{playlist}"
-        if {from_index} > totalT or {to_index} > totalT then
-            return "Error: Index out of range (playlist has " & totalT & " tracks)."
-        end if
-        try
-            if {to_index} < {from_index} then
-                move track {from_index} of playlist "{playlist}" to before track {to_index} of playlist "{playlist}"
-            else
-                move track {from_index} of playlist "{playlist}" to after track {to_index} of playlist "{playlist}"
+    on run argv
+        set pName to item 1 of argv
+        tell application "Music"
+            if not (exists playlist pName) then
+                return "Playlist not found: " & pName
             end if
-            set tName to name of track {to_index} of playlist "{playlist}"
-            return "Moved track from position " & {from_index} & " to " & {to_index} & " (" & tName & ")"
-        on error e
-            return "Error moving track: " & e
-        end try
-    end tell
+            set totalT to count of tracks of playlist pName
+            if {from_idx} > totalT or {to_idx} > totalT then
+                return "Error: Index out of range (playlist has " & totalT & " tracks)."
+            end if
+            try
+                if {to_idx} < {from_idx} then
+                    move track {from_idx} of playlist pName to before track {to_idx} of playlist pName
+                else
+                    move track {from_idx} of playlist pName to after track {to_idx} of playlist pName
+                end if
+                set tName to name of track {to_idx} of playlist pName
+                return "Moved track from position " & {from_idx} & " to " & {to_idx} & " (" & tName & ")"
+            on error e
+                return "Error moving track: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [playlist])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False))
@@ -1057,26 +1102,30 @@ def itunes_remove_from_playlist(song: str, playlist: str) -> str:
         song: The title of the song to remove.
         playlist: The name of the playlist to remove it from.
     """
-    script = f"""
-    tell application "Music"
-        if not (exists playlist "{playlist}") then
-            return "Playlist not found: {playlist}"
-        end if
-        try
-            set tList to (every track of playlist "{playlist}" whose name contains "{song}")
-            if tList is not {{}} then
-                set tName to name of item 1 of tList
-                delete item 1 of tList
-                return "Removed '" & tName & "' from playlist '{playlist}'"
-            else
-                return "Track '{song}' not found in playlist '{playlist}'"
+    script = """
+    on run argv
+        set sName to item 1 of argv
+        set pName to item 2 of argv
+        tell application "Music"
+            if not (exists playlist pName) then
+                return "Playlist not found: " & pName
             end if
-        on error e
-            return "Error removing track: " & e
-        end try
-    end tell
+            try
+                set tList to (every track of playlist pName whose name contains sName)
+                if tList is not {} then
+                    set tName to name of item 1 of tList
+                    delete item 1 of tList
+                    return "Removed '" & tName & "' from playlist '" & pName & "'"
+                else
+                    return "Track '" & sName & "' not found in playlist '" & pName & "'"
+                end if
+            on error e
+                return "Error removing track: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [song, playlist])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -1088,19 +1137,22 @@ def itunes_sort_playlist(playlist: str, sort_by: str = "title") -> str:
         playlist: The name of the playlist to sort.
         sort_by: Attribute to sort by: 'title', 'artist', or 'album' (default 'title').
     """
-    script = f"""
-    tell application "Music"
-        if not (exists playlist "{playlist}") then
-            return "Playlist not found: {playlist}"
-        end if
-        set output to ""
-        repeat with t in (tracks of playlist "{playlist}")
-            set output to output & (database ID of t as string) & "|||" & (name of t) & "|||" & (artist of t) & "|||" & (album of t) & "\n"
-        end repeat
-        return output
-    end tell
+    script = """
+    on run argv
+        set pName to item 1 of argv
+        tell application "Music"
+            if not (exists playlist pName) then
+                return "Playlist not found: " & pName
+            end if
+            set output to ""
+            repeat with t in (tracks of playlist pName)
+                set output to output & (database ID of t as string) & "|||" & (name of t) & "|||" & (artist of t) & "|||" & (album of t) & "\n"
+            end repeat
+            return output
+        end tell
+    end run
     """
-    raw = run_applescript(script)
+    raw = run_applescript(script, [playlist])
     if raw.startswith("Playlist not found") or raw.startswith("Error:"):
         return raw
 
@@ -1108,7 +1160,11 @@ def itunes_sort_playlist(playlist: str, sort_by: str = "title") -> str:
     for line in raw.strip().splitlines():
         parts = line.split("|||")
         if len(parts) == 4:
-            items.append({"id": parts[0], "name": parts[1], "artist": parts[2], "album": parts[3]})
+            try:
+                int(parts[0])
+                items.append({"id": parts[0], "name": parts[1], "artist": parts[2], "album": parts[3]})
+            except ValueError:
+                continue
 
     key = sort_by.lower().strip()
     if key == "artist":
@@ -1116,35 +1172,40 @@ def itunes_sort_playlist(playlist: str, sort_by: str = "title") -> str:
     elif key == "album":
         items.sort(key=lambda x: (x["album"].lower(), x["name"].lower()))
     else:
+        key = "title"
         items.sort(key=lambda x: x["name"].lower())
 
-    ids_str = "{" + ", ".join([f'"{i["id"]}"' for i in items]) + "}"
+    ids_str = "{" + ", ".join([str(int(i["id"])) for i in items]) + "}"
     reorder_script = f"""
-    tell application "Music"
-        set p to playlist "{playlist}"
-        set idList to {ids_str}
-        set oldCount to count of tracks of p
-        
-        repeat with dbID in idList
-            repeat with userP in (every user playlist)
-                if name of userP is not "{playlist}" then
-                    try
-                        set matching to (first track of userP whose database ID is (dbID as integer))
-                        duplicate matching to p
-                        exit repeat
-                    end try
-                end if
+    on run argv
+        set pName to item 1 of argv
+        set sortKey to item 2 of argv
+        tell application "Music"
+            set p to playlist pName
+            set idList to {ids_str}
+            set oldCount to count of tracks of p
+            
+            repeat with dbID in idList
+                repeat with userP in (every user playlist)
+                    if name of userP is not pName then
+                        try
+                            set matching to (first track of userP whose database ID is (dbID as integer))
+                            duplicate matching to p
+                            exit repeat
+                        end try
+                    end if
+                end repeat
             end repeat
-        end repeat
-        
-        repeat with i from 1 to oldCount
-            delete track 1 of p
-        end repeat
-        
-        return "Sorted playlist '{playlist}' by {key} (" & (count of tracks of p) & " tracks)."
-    end tell
+            
+            repeat with i from 1 to oldCount
+                delete track 1 of p
+            end repeat
+            
+            return "Sorted playlist '" & pName & "' by " & sortKey & " (" & (count of tracks of p) & " tracks)."
+        end tell
+    end run
     """
-    return run_applescript(reorder_script)
+    return run_applescript(reorder_script, [playlist, key])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -1158,23 +1219,25 @@ def itunes_favorite_song(song: str, favorited: bool = True) -> str:
     """
     val = "true" if favorited else "false"
     script = f"""
-    tell application "Music"
-        set searchTerm to "{song}"
-        repeat with p in (every user playlist)
-            try
-                set tList to (every track of p whose name contains searchTerm)
-                if tList is not {{}} then
-                    set targetT to item 1 of tList
-                    set favorited of targetT to {val}
-                    set status to if {val} then "Favorited" else "Unfavorited"
-                    return status & " song: " & name of targetT & " - " & artist of targetT
-                end if
-            end try
-        end repeat
-        return "Song not found in library: " & searchTerm
-    end tell
+    on run argv
+        set searchTerm to item 1 of argv
+        tell application "Music"
+            repeat with p in (every user playlist)
+                try
+                    set tList to (every track of p whose name contains searchTerm)
+                    if tList is not {{}} then
+                        set targetT to item 1 of tList
+                        set favorited of targetT to {val}
+                        set status to if {val} then "Favorited" else "Unfavorited"
+                        return status & " song: " & name of targetT & " - " & artist of targetT
+                    end if
+                end try
+            end repeat
+            return "Song not found in library: " & searchTerm
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [song])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -1233,18 +1296,21 @@ def itunes_set_eq(preset: str = "Off") -> str:
     Args:
         preset: Name of EQ preset (e.g. 'Hip-Hop', 'Bass Booster', 'Electronic', 'Acoustic', 'Flat', 'Off', 'Pop', 'Rock', 'R&B').
     """
-    script = f"""
-    tell application "Music"
-        try
-            set EQ enabled to true
-            set current EQ preset to EQ preset "{preset}"
-            return "Set EQ preset to: " & name of current EQ preset
-        on error e
-            return "Error setting EQ preset '{preset}': " & e
-        end try
-    end tell
+    script = """
+    on run argv
+        set eqName to item 1 of argv
+        tell application "Music"
+            try
+                set EQ enabled to true
+                set current EQ preset to EQ preset eqName
+                return "Set EQ preset to: " & name of current EQ preset
+            on error e
+                return "Error setting EQ preset '" & eqName & "': " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [preset])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -1258,20 +1324,23 @@ def itunes_favorite_playlist(playlist: str, favorited: bool = True) -> str:
     """
     val = "true" if favorited else "false"
     script = f"""
-    tell application "Music"
-        if not (exists playlist "{playlist}") then
-            return "Playlist not found: {playlist}"
-        end if
-        try
-            set favorited of playlist "{playlist}" to {val}
-            set status to if {val} then "Favorited (starred)" else "Unfavorited"
-            return status & " playlist: {playlist}"
-        on error e
-            return "Error updating playlist favorite status: " & e
-        end try
-    end tell
+    on run argv
+        set pName to item 1 of argv
+        tell application "Music"
+            if not (exists playlist pName) then
+                return "Playlist not found: " & pName
+            end if
+            try
+                set favorited of playlist pName to {val}
+                set status to if {val} then "Favorited (starred)" else "Unfavorited"
+                return status & " playlist: " & pName
+            on error e
+                return "Error updating playlist favorite status: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [playlist])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False))
@@ -1282,20 +1351,23 @@ def itunes_delete_playlist(playlist: str) -> str:
     Args:
         playlist: The name of the playlist to delete.
     """
-    script = f"""
-    tell application "Music"
-        if not (exists playlist "{playlist}") then
-            return "Playlist not found: {playlist}"
-        end if
-        try
-            delete playlist "{playlist}"
-            return "Deleted playlist: {playlist}"
-        on error e
-            return "Error deleting playlist: " & e
-        end try
-    end tell
+    script = """
+    on run argv
+        set pName to item 1 of argv
+        tell application "Music"
+            if not (exists playlist pName) then
+                return "Playlist not found: " & pName
+            end if
+            try
+                delete playlist pName
+                return "Deleted playlist: " & pName
+            on error e
+                return "Error deleting playlist: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [playlist])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
@@ -1307,23 +1379,27 @@ def itunes_duplicate_playlist(source_playlist: str, new_playlist_name: str) -> s
         source_playlist: The name of the existing playlist to clone.
         new_playlist_name: The name for the newly cloned playlist.
     """
-    script = f"""
-    tell application "Music"
-        if not (exists playlist "{source_playlist}") then
-            return "Source playlist not found: {source_playlist}"
-        end if
-        if not (exists playlist "{new_playlist_name}") then
-            make new playlist with properties {{name:"{new_playlist_name}"}}
-        end if
-        set targetP to playlist "{new_playlist_name}"
-        delete tracks of targetP
-        repeat with t in (tracks of playlist "{source_playlist}")
-            duplicate t to targetP
-        end repeat
-        return "Duplicated '{source_playlist}' into '{new_playlist_name}' (" & (count of tracks of targetP) & " tracks)."
-    end tell
+    script = """
+    on run argv
+        set srcName to item 1 of argv
+        set newName to item 2 of argv
+        tell application "Music"
+            if not (exists playlist srcName) then
+                return "Source playlist not found: " & srcName
+            end if
+            if not (exists playlist newName) then
+                make new playlist with properties {name:newName}
+            end if
+            set targetP to playlist newName
+            delete tracks of targetP
+            repeat with t in (tracks of playlist srcName)
+                duplicate t to targetP
+            end repeat
+            return "Duplicated '" & srcName & "' into '" & newName & "' (" & (count of tracks of targetP) & " tracks)."
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [source_playlist, new_playlist_name])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
@@ -1336,31 +1412,36 @@ def itunes_merge_playlists(playlist_a: str, playlist_b: str, new_playlist_name: 
         playlist_b: Second source playlist.
         new_playlist_name: Target master playlist name.
     """
-    script = f"""
-    tell application "Music"
-        if not (exists playlist "{playlist_a}") then return "Playlist not found: {playlist_a}"
-        if not (exists playlist "{playlist_b}") then return "Playlist not found: {playlist_b}"
-        if not (exists playlist "{new_playlist_name}") then
-            make new playlist with properties {{name:"{new_playlist_name}"}}
-        end if
-        
-        set targetP to playlist "{new_playlist_name}"
-        delete tracks of targetP
-        set addedIDs to {{}}
-        
-        repeat with pName in {{"{playlist_a}", "{playlist_b}"}}
-            repeat with t in (tracks of playlist pName)
-                set tID to database ID of t as string
-                if addedIDs does not contain tID then
-                    set end of addedIDs to tID
-                    duplicate t to targetP
-                end if
+    script = """
+    on run argv
+        set pNameA to item 1 of argv
+        set pNameB to item 2 of argv
+        set newName to item 3 of argv
+        tell application "Music"
+            if not (exists playlist pNameA) then return "Playlist not found: " & pNameA
+            if not (exists playlist pNameB) then return "Playlist not found: " & pNameB
+            if not (exists playlist newName) then
+                make new playlist with properties {name:newName}
+            end if
+            
+            set targetP to playlist newName
+            delete tracks of targetP
+            set addedIDs to {}
+            
+            repeat with pName in {pNameA, pNameB}
+                repeat with t in (tracks of playlist pName)
+                    set tID to database ID of t as string
+                    if addedIDs does not contain tID then
+                        set end of addedIDs to tID
+                        duplicate t to targetP
+                    end if
+                end repeat
             end repeat
-        end repeat
-        return "Merged '{playlist_a}' and '{playlist_b}' into '{new_playlist_name}' (" & (count of tracks of targetP) & " tracks)."
-    end tell
+            return "Merged '" & pNameA & "' and '" & pNameB & "' into '" & newName & "' (" & (count of tracks of targetP) & " tracks)."
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [playlist_a, playlist_b, new_playlist_name])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False))
@@ -1372,37 +1453,40 @@ def itunes_find_duplicates(playlist: str, remove: bool = False) -> str:
         playlist: The name of the playlist to check.
         remove: If True, automatically removes the duplicate tracks (keeping one copy).
     """
-    script = f"""
-    tell application "Music"
-        if not (exists playlist "{playlist}") then
-            return "Playlist not found: {playlist}"
-        end if
-        set p to playlist "{playlist}"
-        set seenNames to {{}}
-        set dupesFound to {{}}
-        set output to ""
-        
-        repeat with t in (tracks of p)
-            set key to (name of t) & " - " & (artist of t)
-            if seenNames contains key then
-                set end of dupesFound to key
-            else
-                set end of seenNames to key
+    script = """
+    on run argv
+        set pName to item 1 of argv
+        tell application "Music"
+            if not (exists playlist pName) then
+                return "Playlist not found: " & pName
             end if
-        end repeat
-        
-        if dupesFound is {{}} then
-            return "No duplicate tracks found in playlist '{playlist}'."
-        end if
-        
-        set output to "Found " & (count of dupesFound) & " duplicate track(s) in '{playlist}':\n"
-        repeat with dKey in dupesFound
-            set output to output & "- " & dKey & "\n"
-        end repeat
-        return output
-    end tell
+            set p to playlist pName
+            set seenNames to {}
+            set dupesFound to {}
+            set output to ""
+            
+            repeat with t in (tracks of p)
+                set key to (name of t) & " - " & (artist of t)
+                if seenNames contains key then
+                    set end of dupesFound to key
+                else
+                    set end of seenNames to key
+                end if
+            end repeat
+            
+            if dupesFound is {} then
+                return "No duplicate tracks found in playlist '" & pName & "'."
+            end if
+            
+            set output to "Found " & (count of dupesFound) & " duplicate track(s) in '" & pName & "':\n"
+            repeat with dKey in dupesFound
+                set output to output & "- " & dKey & "\n"
+            end repeat
+            return output
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [playlist])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=False, openWorldHint=True))
@@ -1866,34 +1950,40 @@ def itunes_get_track_audio_info(song: str = "") -> str:
     Args:
         song: Optional track title. If empty, inspects currently playing track.
     """
-    target = f'(first track of playlist "Library" whose name contains "{song}")' if song.strip() else 'current track'
-    script = f"""
-    tell application "Music"
-        try
-            set t to {target}
-            set bRate to bit rate of t as string
-            set sRate to sample rate of t as string
-            set bpmVal to bpm of t as string
-            set cStatus to cloud status of t as string
-            set vAdj to volume adjustment of t as string
-            set gLess to gapless of t as string
-            set tDur to duration of t as string
-            set tKind to kind of t as string
-            return "Audio Info for: " & name of t & " - " & artist of t & "\\n" & ¬
-                   "• Bit Rate: " & bRate & " kbps\\n" & ¬
-                   "• Sample Rate: " & sRate & " Hz\\n" & ¬
-                   "• BPM (Tempo): " & bpmVal & "\\n" & ¬
-                   "• Cloud Status: " & cStatus & "\\n" & ¬
-                   "• Audio Kind: " & tKind & "\\n" & ¬
-                   "• Volume Adjustment: " & vAdj & "%\\n" & ¬
-                   "• Gapless: " & gLess & "\\n" & ¬
-                   "• Duration: " & tDur & "s"
-        on error e
-            return "Error retrieving audio info: " & e
-        end try
-    end tell
+    script = """
+    on run argv
+        set sQuery to item 1 of argv
+        tell application "Music"
+            try
+                if sQuery is not "" then
+                    set t to (first track of playlist "Library" whose name contains sQuery)
+                else
+                    set t to current track
+                end if
+                set bRate to bit rate of t as string
+                set sRate to sample rate of t as string
+                set bpmVal to bpm of t as string
+                set cStatus to cloud status of t as string
+                set vAdj to volume adjustment of t as string
+                set gLess to gapless of t as string
+                set tDur to duration of t as string
+                set tKind to kind of t as string
+                return "Audio Info for: " & name of t & " - " & artist of t & "\\n" & ¬
+                       "• Bit Rate: " & bRate & " kbps\\n" & ¬
+                       "• Sample Rate: " & sRate & " Hz\\n" & ¬
+                       "• BPM (Tempo): " & bpmVal & "\\n" & ¬
+                       "• Cloud Status: " & cStatus & "\\n" & ¬
+                       "• Audio Kind: " & tKind & "\\n" & ¬
+                       "• Volume Adjustment: " & vAdj & "%\\n" & ¬
+                       "• Gapless: " & gLess & "\\n" & ¬
+                       "• Duration: " & tDur & "s"
+            on error e
+                return "Error retrieving audio info: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [song.strip()])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -1905,21 +1995,28 @@ def itunes_set_track_bpm(bpm: int, song: str = "") -> str:
         bpm: Beats per minute (e.g. 120, 140).
         song: Optional track title. If empty, modifies currently playing track.
     """
-    if bpm < 0 or bpm > 500:
+    bpm_int = int(bpm)
+    if bpm_int < 0 or bpm_int > 500:
         return "Error: BPM must be between 0 and 500."
-    target = f'(first track of playlist "Library" whose name contains "{song}")' if song.strip() else 'current track'
     script = f"""
-    tell application "Music"
-        try
-            set t to {target}
-            set bpm of t to {bpm}
-            return "Set BPM to " & {bpm} & " on: " & name of t & " - " & artist of t
-        on error e
-            return "Error setting BPM: " & e
-        end try
-    end tell
+    on run argv
+        set sQuery to item 1 of argv
+        tell application "Music"
+            try
+                if sQuery is not "" then
+                    set t to (first track of playlist "Library" whose name contains sQuery)
+                else
+                    set t to current track
+                end if
+                set bpm of t to {bpm_int}
+                return "Set BPM to " & {bpm_int} & " on: " & name of t & " - " & artist of t
+            on error e
+                return "Error setting BPM: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [song.strip()])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -1932,25 +2029,33 @@ def itunes_set_track_start_finish(start: int = 0, finish: int = 0, song: str = "
         finish: Finish offset in seconds (0 for normal track end).
         song: Optional track title. If empty, modifies currently playing track.
     """
-    target = f'(first track of playlist "Library" whose name contains "{song}")' if song.strip() else 'current track'
+    start_int = int(start)
+    finish_int = int(finish)
     set_stmts = []
-    if start >= 0:
-        set_stmts.append(f"set start of t to {start}")
-    if finish > 0:
-        set_stmts.append(f"set finish of t to {finish}")
-    stmts = "\n            ".join(set_stmts)
+    if start_int >= 0:
+        set_stmts.append(f"set start of t to {start_int}")
+    if finish_int > 0:
+        set_stmts.append(f"set finish of t to {finish_int}")
+    stmts = "\n                ".join(set_stmts)
     script = f"""
-    tell application "Music"
-        try
-            set t to {target}
-            {stmts}
-            return "Updated start/finish offsets on: " & name of t & " (start: {start}s, finish: {finish}s)"
-        on error e
-            return "Error setting start/finish: " & e
-        end try
-    end tell
+    on run argv
+        set sQuery to item 1 of argv
+        tell application "Music"
+            try
+                if sQuery is not "" then
+                    set t to (first track of playlist "Library" whose name contains sQuery)
+                else
+                    set t to current track
+                end if
+                {stmts}
+                return "Updated start/finish offsets on: " & name of t & " (start: {start_int}s, finish: {finish_int}s)"
+            on error e
+                return "Error setting start/finish: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [song.strip()])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -1962,21 +2067,28 @@ def itunes_set_track_volume_adjustment(adjustment: int, song: str = "") -> str:
         adjustment: Volume adjustment from -100 to 100 percent.
         song: Optional track title. If empty, modifies currently playing track.
     """
-    if not -100 <= adjustment <= 100:
+    adj_int = int(adjustment)
+    if not -100 <= adj_int <= 100:
         return "Error: Volume adjustment must be between -100 and 100."
-    target = f'(first track of playlist "Library" whose name contains "{song}")' if song.strip() else 'current track'
     script = f"""
-    tell application "Music"
-        try
-            set t to {target}
-            set volume adjustment of t to {adjustment}
-            return "Set volume adjustment to " & {adjustment} & "% on: " & name of t & " - " & artist of t
-        on error e
-            return "Error setting volume adjustment: " & e
-        end try
-    end tell
+    on run argv
+        set sQuery to item 1 of argv
+        tell application "Music"
+            try
+                if sQuery is not "" then
+                    set t to (first track of playlist "Library" whose name contains sQuery)
+                else
+                    set t to current track
+                end if
+                set volume adjustment of t to {adj_int}
+                return "Set volume adjustment to " & {adj_int} & "% on: " & name of t & " - " & artist of t
+            on error e
+                return "Error setting volume adjustment: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [song.strip()])
 
 
 # --- Deep Tagging & Metadata Editor Tools ---
@@ -1989,40 +2101,46 @@ def itunes_get_track_metadata(song: str = "") -> str:
     Args:
         song: Optional track title. If empty, inspects currently playing track.
     """
-    target = f'(first track of playlist "Library" whose name contains "{song}")' if song.strip() else 'current track'
-    script = f"""
-    tell application "Music"
-        try
-            set t to {target}
-            set gName to genre of t as string
-            set cName to composer of t as string
-            set cText to comment of t as string
-            set tNum to track number of t as string
-            set tCount to track count of t as string
-            set dNum to disc number of t as string
-            set dCount to disc count of t as string
-            set compVal to compilation of t as string
-            set dAdded to date added of t as string
-            set unp to unplayed of t as string
-            set pCount to played count of t as string
-            set sCount to skipped count of t as string
-            return "Detailed Metadata for: " & name of t & " - " & artist of t & "\\n" & ¬
-                   "• Album: " & album of t & "\\n" & ¬
-                   "• Genre: " & gName & "\\n" & ¬
-                   "• Composer: " & cName & "\\n" & ¬
-                   "• Track Number: " & tNum & " of " & tCount & "\\n" & ¬
-                   "• Disc Number: " & dNum & " of " & dCount & "\\n" & ¬
-                   "• Compilation: " & compVal & "\\n" & ¬
-                   "• Date Added: " & dAdded & "\\n" & ¬
-                   "• Unplayed: " & unp & "\\n" & ¬
-                   "• Lifetime Plays: " & pCount & " | Lifetime Skips: " & sCount & "\\n" & ¬
-                   "• Comment: " & cText
-        on error e
-            return "Error retrieving metadata: " & e
-        end try
-    end tell
+    script = """
+    on run argv
+        set sQuery to item 1 of argv
+        tell application "Music"
+            try
+                if sQuery is not "" then
+                    set t to (first track of playlist "Library" whose name contains sQuery)
+                else
+                    set t to current track
+                end if
+                set gName to genre of t as string
+                set cName to composer of t as string
+                set cText to comment of t as string
+                set tNum to track number of t as string
+                set tCount to track count of t as string
+                set dNum to disc number of t as string
+                set dCount to disc count of t as string
+                set compVal to compilation of t as string
+                set dAdded to date added of t as string
+                set unp to unplayed of t as string
+                set pCount to played count of t as string
+                set sCount to skipped count of t as string
+                return "Detailed Metadata for: " & name of t & " - " & artist of t & "\\n" & ¬
+                       "• Album: " & album of t & "\\n" & ¬
+                       "• Genre: " & gName & "\\n" & ¬
+                       "• Composer: " & cName & "\\n" & ¬
+                       "• Track Number: " & tNum & " of " & tCount & "\\n" & ¬
+                       "• Disc Number: " & dNum & " of " & dCount & "\\n" & ¬
+                       "• Compilation: " & compVal & "\\n" & ¬
+                       "• Date Added: " & dAdded & "\\n" & ¬
+                       "• Unplayed: " & unp & "\\n" & ¬
+                       "• Lifetime Plays: " & pCount & " | Lifetime Skips: " & sCount & "\\n" & ¬
+                       "• Comment: " & cText
+            on error e
+                return "Error retrieving metadata: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [song.strip()])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -2038,35 +2156,47 @@ def itunes_edit_track_metadata(song: str = "", genre: str = "", composer: str = 
         year: Release year (optional).
         track_number: Track index number (optional).
     """
-    target = f'(first track of playlist "Library" whose name contains "{song}")' if song.strip() else 'current track'
-    updates = []
-    if genre.strip():
-        updates.append(f'set genre of t to "{genre.strip()}"')
-    if composer.strip():
-        updates.append(f'set composer of t to "{composer.strip()}"')
-    if comment.strip():
-        updates.append(f'set comment of t to "{comment.strip()}"')
-    if year > 0:
-        updates.append(f'set year of t to {year}')
-    if track_number > 0:
-        updates.append(f'set track number of t to {track_number}')
+    year_int = int(year)
+    track_num_int = int(track_number)
+    g_val = genre.strip()
+    c_val = composer.strip()
+    cm_val = comment.strip()
 
-    if not updates:
+    if not any([g_val, c_val, cm_val, year_int > 0, track_num_int > 0]):
         return "No metadata updates specified."
 
-    stmts = "\n            ".join(updates)
+    int_updates = []
+    if year_int > 0:
+        int_updates.append(f"set year of t to {year_int}")
+    if track_num_int > 0:
+        int_updates.append(f"set track number of t to {track_num_int}")
+    int_stmts = "\n                ".join(int_updates)
+
     script = f"""
-    tell application "Music"
-        try
-            set t to {target}
-            {stmts}
-            return "Successfully updated metadata for: " & name of t & " - " & artist of t
-        on error e
-            return "Error editing metadata: " & e
-        end try
-    end tell
+    on run argv
+        set sQuery to item 1 of argv
+        set gVal to item 2 of argv
+        set cVal to item 3 of argv
+        set cmVal to item 4 of argv
+        tell application "Music"
+            try
+                if sQuery is not "" then
+                    set t to (first track of playlist "Library" whose name contains sQuery)
+                else
+                    set t to current track
+                end if
+                if gVal is not "" then set genre of t to gVal
+                if cVal is not "" then set composer of t to cVal
+                if cmVal is not "" then set comment of t to cmVal
+                {int_stmts}
+                return "Successfully updated metadata for: " & name of t & " - " & artist of t
+            on error e
+                return "Error editing metadata: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [song.strip(), g_val, c_val, cm_val])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -2105,16 +2235,17 @@ def itunes_rate_album(stars: int) -> str:
     Args:
         stars: Rating from 1 to 5 stars, or 0 to clear album rating.
     """
-    if not 0 <= stars <= 5:
+    stars_int = int(stars)
+    if not 0 <= stars_int <= 5:
         return "Error: Rating stars must be between 0 and 5."
-    rating_val = stars * 20
+    rating_val = stars_int * 20
     script = f"""
     tell application "Music"
         if player state is playing then
             set t to current track
             try
                 set album rating of t to {rating_val}
-                return "Set album rating to " & {stars} & " star(s) for: " & album of t & " — " & artist of t
+                return "Set album rating to " & {stars_int} & " star(s) for: " & album of t & " — " & artist of t
             on error e
                 return "Error setting album rating: " & e
             end try
@@ -2136,31 +2267,37 @@ def itunes_get_artwork_info(song: str = "") -> str:
     Args:
         song: Optional track title. If empty, inspects currently playing track.
     """
-    target = f'(first track of playlist "Library" whose name contains "{song}")' if song.strip() else 'current track'
-    script = f"""
-    tell application "Music"
-        try
-            set t to {target}
-            set artCount to count of artworks of t
-            if artCount > 0 then
-                set art to artwork 1 of t
-                set artFmt to format of art as string
-                set artDesc to description of art as string
-                set artDown to downloaded of art as string
-                return "Artwork Info for: " & name of t & " - " & artist of t & "\\n" & ¬
-                       "• Total Artworks: " & (artCount as string) & "\\n" & ¬
-                       "• Format: " & artFmt & "\\n" & ¬
-                       "• Downloaded: " & artDown & "\\n" & ¬
-                       "• Description: " & artDesc
-            else
-                return "No artwork attached to: " & name of t
-            end if
-        on error e
-            return "Error retrieving artwork info: " & e
-        end try
-    end tell
+    script = """
+    on run argv
+        set sQuery to item 1 of argv
+        tell application "Music"
+            try
+                if sQuery is not "" then
+                    set t to (first track of playlist "Library" whose name contains sQuery)
+                else
+                    set t to current track
+                end if
+                set artCount to count of artworks of t
+                if artCount > 0 then
+                    set art to artwork 1 of t
+                    set artFmt to format of art as string
+                    set artDesc to description of art as string
+                    set artDown to downloaded of art as string
+                    return "Artwork Info for: " & name of t & " - " & artist of t & "\\n" & ¬
+                           "• Total Artworks: " & (artCount as string) & "\\n" & ¬
+                           "• Format: " & artFmt & "\\n" & ¬
+                           "• Downloaded: " & artDown & "\\n" & ¬
+                           "• Description: " & artDesc
+                else
+                    return "No artwork attached to: " & name of t
+                end if
+            on error e
+                return "Error retrieving artwork info: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [song.strip()])
 
 
 # --- Advanced Playback & Stream Controls ---
@@ -2217,20 +2354,24 @@ def itunes_set_device_volume(device_name: str, volume: int) -> str:
         device_name: The exact name of the AirPlay device.
         volume: Volume level from 0 to 100.
     """
-    if not 0 <= volume <= 100:
+    vol_int = int(volume)
+    if not 0 <= vol_int <= 100:
         return "Error: Volume must be between 0 and 100."
     script = f"""
-    tell application "Music"
-        try
-            set d to (first AirPlay device whose name is "{device_name}")
-            set sound volume of d to {volume}
-            return "Set volume of '" & "{device_name}" & "' to " & {volume} & "%"
-        on error e
-            return "AirPlay device not found or error setting volume: " & e
-        end try
-    end tell
+    on run argv
+        set dName to item 1 of argv
+        tell application "Music"
+            try
+                set d to (first AirPlay device whose name is dName)
+                set sound volume of d to {vol_int}
+                return "Set volume of '" & dName & "' to " & {vol_int} & "%"
+            on error e
+                return "AirPlay device not found or error setting volume: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [device_name])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
@@ -2241,17 +2382,20 @@ def itunes_open_location(url: str) -> str:
     Args:
         url: Stream URL (e.g. 'http://...', 'https://...', or 'music://...').
     """
-    script = f"""
-    tell application "Music"
-        try
-            open location "{url.strip()}"
-            return "Opened stream location: {url.strip()}"
-        on error e
-            return "Error opening location: " & e
-        end try
-    end tell
+    script = """
+    on run argv
+        set locUrl to item 1 of argv
+        tell application "Music"
+            try
+                open location locUrl
+                return "Opened stream location: " & locUrl
+            on error e
+                return "Error opening location: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [url.strip()])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -2287,17 +2431,20 @@ def itunes_create_playlist_folder(name: str) -> str:
     Args:
         name: The name of the folder to create.
     """
-    script = f"""
-    tell application "Music"
-        if not (exists folder playlist "{name}") then
-            make new folder playlist with properties {{name:"{name}"}}
-            return "Created playlist folder: {name}"
-        else
-            return "Playlist folder already exists: {name}"
-        end if
-    end tell
+    script = """
+    on run argv
+        set fName to item 1 of argv
+        tell application "Music"
+            if not (exists folder playlist fName) then
+                make new folder playlist with properties {name:fName}
+                return "Created playlist folder: " & fName
+            else
+                return "Playlist folder already exists: " & fName
+            end if
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [name])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -2309,20 +2456,24 @@ def itunes_move_playlist_to_folder(playlist: str, folder: str) -> str:
         playlist: The name of the playlist to move.
         folder: The name of the destination folder playlist.
     """
-    script = f"""
-    tell application "Music"
-        if not (exists playlist "{playlist}") then return "Playlist not found: {playlist}"
-        if not (exists folder playlist "{folder}") then return "Folder not found: {folder}"
-        try
-            set p to playlist "{playlist}"
-            set parent of p to folder playlist "{folder}"
-            return "Moved playlist '{playlist}' into folder '{folder}'"
-        on error e
-            return "Error moving playlist to folder: " & e
-        end try
-    end tell
+    script = """
+    on run argv
+        set pName to item 1 of argv
+        set fName to item 2 of argv
+        tell application "Music"
+            if not (exists playlist pName) then return "Playlist not found: " & pName
+            if not (exists folder playlist fName) then return "Folder not found: " & fName
+            try
+                set p to playlist pName
+                set parent of p to folder playlist fName
+                return "Moved playlist '" & pName & "' into folder '" & fName & "'"
+            on error e
+                return "Error moving playlist to folder: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [playlist, folder])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -2334,18 +2485,22 @@ def itunes_set_playlist_description(playlist: str, description: str) -> str:
         playlist: The name of the playlist.
         description: Description text for the playlist.
     """
-    script = f"""
-    tell application "Music"
-        if not (exists playlist "{playlist}") then return "Playlist not found: {playlist}"
-        try
-            set description of playlist "{playlist}" to "{description.replace('"', '\\"')}"
-            return "Updated description for playlist '{playlist}'"
-        on error e
-            return "Error setting playlist description: " & e
-        end try
-    end tell
+    script = """
+    on run argv
+        set pName to item 1 of argv
+        set pDesc to item 2 of argv
+        tell application "Music"
+            if not (exists playlist pName) then return "Playlist not found: " & pName
+            try
+                set description of playlist pName to pDesc
+                return "Updated description for playlist '" & pName & "'"
+            on error e
+                return "Error setting playlist description: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [playlist, description])
 
 
 # --- UI & Window Management Tools ---
@@ -2407,20 +2562,26 @@ def itunes_reveal_track(song: str = "") -> str:
     Args:
         song: Optional track title to reveal. If empty, reveals currently playing track.
     """
-    target = f'(first track of playlist "Library" whose name contains "{song}")' if song.strip() else 'current track'
-    script = f"""
-    tell application "Music"
-        try
-            set t to {target}
-            reveal t
-            activate
-            return "Revealed '" & name of t & " — " & artist of t & "' in Music app"
-        on error e
-            return "Error revealing track: " & e
-        end try
-    end tell
+    script = """
+    on run argv
+        set sQuery to item 1 of argv
+        tell application "Music"
+            try
+                if sQuery is not "" then
+                    set t to (first track of playlist "Library" whose name contains sQuery)
+                else
+                    set t to current track
+                end if
+                reveal t
+                activate
+                return "Revealed '" & name of t & " — " & artist of t & "' in Music app"
+            on error e
+                return "Error revealing track: " & e
+            end try
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [song.strip()])
 
 
 # --- Next-Gen Curation & Ecosystem Tools ---
@@ -2460,14 +2621,17 @@ def itunes_import_from_spotify(playlist_url: str, playlist_name: str = "") -> st
         if not track_list:
             return f"No tracks found in Spotify playlist: {target_name}"
 
-        create_script = f"""
-        tell application "Music"
-            if not (exists playlist "{target_name}") then
-                make new playlist with properties {{name:"{target_name}"}}
-            end if
-        end tell
+        create_script = """
+        on run argv
+            set pName to item 1 of argv
+            tell application "Music"
+                if not (exists playlist pName) then
+                    make new playlist with properties {name:pName}
+                end if
+            end tell
+        end run
         """
-        run_applescript(create_script)
+        run_applescript(create_script, [target_name])
 
         added_count = 0
         failed_tracks = []
@@ -2477,25 +2641,28 @@ def itunes_import_from_spotify(playlist_url: str, playlist_name: str = "") -> st
             if not t_name:
                 continue
 
-            add_script = f"""
-            tell application "Music"
-                set p to playlist "{target_name}"
-                set sName to "{t_name.replace('"', '\\"')}"
-                repeat with userP in (every user playlist)
-                    if name of userP is not "{target_name}" then
-                        try
-                            set tList to (every track of userP whose name contains sName)
-                            if tList is not {{}} then
-                                duplicate item 1 of tList to p
-                                return "ADDED"
-                            end if
-                        end try
-                    end if
-                end repeat
-                return "NOT_FOUND"
-            end tell
+            add_script = """
+            on run argv
+                set pName to item 1 of argv
+                set sName to item 2 of argv
+                tell application "Music"
+                    set p to playlist pName
+                    repeat with userP in (every user playlist)
+                        if name of userP is not pName then
+                            try
+                                set tList to (every track of userP whose name contains sName)
+                                if tList is not {} then
+                                    duplicate item 1 of tList to p
+                                    return "ADDED"
+                                end if
+                            end try
+                        end if
+                    end repeat
+                    return "NOT_FOUND"
+                end tell
+            end run
             """
-            res = run_applescript(add_script)
+            res = run_applescript(add_script, [target_name, t_name])
             if res == "ADDED":
                 added_count += 1
             else:
@@ -2651,26 +2818,31 @@ def itunes_dj_auto_transition(playlist: str, crossfade_seconds: int = 5, trim_in
         crossfade_seconds: Seconds to trim off the end of each track (default 5 seconds).
         trim_intro: Seconds to trim off the start of each track (default 0).
     """
-    if crossfade_seconds < 0 or trim_intro < 0:
+    cf_int = int(crossfade_seconds)
+    ti_int = int(trim_intro)
+    if cf_int < 0 or ti_int < 0:
         return "Error: Offsets must be 0 or positive integers."
 
     script = f"""
-    tell application "Music"
-        if not (exists playlist "{playlist}") then return "Playlist not found: {playlist}"
-        set p to playlist "{playlist}"
-        set modifiedCount to 0
-        repeat with t in (tracks of p)
-            set d to duration of t as integer
-            if d > ({crossfade_seconds} + {trim_intro} + 10) then
-                if {trim_intro} > 0 then set start of t to {trim_intro}
-                set finish of t to (d - {crossfade_seconds})
-                set modifiedCount to modifiedCount + 1
-            end if
-        end repeat
-        return "Configured DJ Transitions for " & modifiedCount & " track(s) in '{playlist}' (Trim Intro: {trim_intro}s, Crossfade: -{crossfade_seconds}s)."
-    end tell
+    on run argv
+        set pName to item 1 of argv
+        tell application "Music"
+            if not (exists playlist pName) then return "Playlist not found: " & pName
+            set p to playlist pName
+            set modifiedCount to 0
+            repeat with t in (tracks of p)
+                set d to duration of t as integer
+                if d > ({cf_int} + {ti_int} + 10) then
+                    if {ti_int} > 0 then set start of t to {ti_int}
+                    set finish of t to (d - {cf_int})
+                    set modifiedCount to modifiedCount + 1
+                end if
+            end repeat
+            return "Configured DJ Transitions for " & modifiedCount & " track(s) in '" & pName & "' (Trim Intro: {ti_int}s, Crossfade: -{cf_int}s)."
+        end tell
+    end run
     """
-    return run_applescript(script)
+    return run_applescript(script, [playlist])
 
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False))
@@ -2751,24 +2923,26 @@ def itunes_generate_energy_mix(playlist: str, curve: str = "warmup_to_peak") -> 
     if sys.platform != "darwin":
         return "Error: Energy mix generation is only supported on macOS."
 
-    p_name_esc = playlist.replace('"', '\\"')
-    script = f"""
-    tell application "Music"
-        if not (exists playlist "{p_name_esc}") then
-            return "NOT_FOUND"
-        end if
-        set output to ""
-        repeat with t in (tracks of playlist "{p_name_esc}")
-            set tName to name of t
-            set aName to artist of t
-            set tBpm to bpm of t
-            set tDur to duration of t as integer
-            set output to output & tName & "|||" & aName & "|||" & (tBpm as string) & "|||" & (tDur as string) & "\n"
-        end repeat
-        return output
-    end tell
+    script = """
+    on run argv
+        set pName to item 1 of argv
+        tell application "Music"
+            if not (exists playlist pName) then
+                return "NOT_FOUND"
+            end if
+            set output to ""
+            repeat with t in (tracks of playlist pName)
+                set tName to name of t
+                set aName to artist of t
+                set tBpm to bpm of t
+                set tDur to duration of t as integer
+                set output to output & tName & "|||" & aName & "|||" & (tBpm as string) & "|||" & (tDur as string) & "\n"
+            end repeat
+            return output
+        end tell
+    end run
     """
-    raw = run_applescript(script)
+    raw = run_applescript(script, [playlist])
     if raw == "NOT_FOUND":
         return f"Playlist not found: '{playlist}'"
     if raw.startswith("Error:") or not raw.strip():
@@ -2815,30 +2989,36 @@ def itunes_generate_energy_mix(playlist: str, curve: str = "warmup_to_peak") -> 
         ordered = warmup + peak + list(reversed(cooldown))
 
     target_mix_name = f"{playlist} ({curve.replace('_', ' ').title()})"
-    target_esc = target_mix_name.replace('"', '\\"')
 
-    create_script = f"""
-    tell application "Music"
-        if not (exists playlist "{target_esc}") then
-            make new playlist with properties {{name:"{target_esc}"}}
-        end if
-    end tell
-    """
-    run_applescript(create_script)
-
-    for item in ordered:
-        s_name = item["title"].replace('"', '\\"')
-        add_script = f"""
+    create_script = """
+    on run argv
+        set mixName to item 1 of argv
         tell application "Music"
-            set targetP to playlist "{target_esc}"
-            set sourceP to playlist "{p_name_esc}"
-            set tList to (every track of sourceP whose name is "{s_name}")
-            if tList is not {{}} then
-                duplicate item 1 of tList to targetP
+            if not (exists playlist mixName) then
+                make new playlist with properties {name:mixName}
             end if
         end tell
+    end run
+    """
+    run_applescript(create_script, [target_mix_name])
+
+    for item in ordered:
+        add_script = """
+        on run argv
+            set mixName to item 1 of argv
+            set srcName to item 2 of argv
+            set sName to item 3 of argv
+            tell application "Music"
+                set targetP to playlist mixName
+                set sourceP to playlist srcName
+                set tList to (every track of sourceP whose name is sName)
+                if tList is not {} then
+                    duplicate item 1 of tList to targetP
+                end if
+            end tell
+        end run
         """
-        run_applescript(add_script)
+        run_applescript(add_script, [target_mix_name, playlist, item["title"]])
 
     lines = [
         f"🎧 Created DJ Energy Mix: '{target_mix_name}'",
@@ -2913,28 +3093,33 @@ def itunes_set_multi_room_audio(devices: str = "", volumes: str = "", master_vol
     if active_targets:
         for d in all_devices:
             should_select = any(t.lower() in d["name"].lower() for t in active_targets)
-            d_esc = d["name"].replace('"', '\\"')
             sel_bool = "true" if should_select else "false"
-            run_applescript(f'tell application "Music" to set selected of (first AirPlay device whose name is "{d_esc}") to {sel_bool}')
+            run_applescript(
+                f'on run argv\nset dName to item 1 of argv\ntell application "Music" to set selected of (first AirPlay device whose name is dName) to {sel_bool}\nend run',
+                [d["name"]]
+            )
             d["selected"] = should_select
 
     for d_target, v_val in volume_map.items():
-        v_safe = min(max(0, v_val), 100)
+        v_safe = min(max(0, int(v_val)), 100)
         for d in all_devices:
             if d_target.lower() in d["name"].lower():
-                d_esc = d["name"].replace('"', '\\"')
-                run_applescript(f'tell application "Music" to set sound volume of (first AirPlay device whose name is "{d_esc}") to {v_safe}')
+                run_applescript(
+                    f'on run argv\nset dName to item 1 of argv\ntell application "Music" to set sound volume of (first AirPlay device whose name is dName) to {v_safe}\nend run',
+                    [d["name"]]
+                )
                 d["volume"] = v_safe
 
-    if 0 <= master_volume <= 100:
-        run_applescript(f'tell application "Music" to set sound volume to {master_volume}')
+    mv_int = int(master_volume)
+    if 0 <= mv_int <= 100:
+        run_applescript(f'tell application "Music" to set sound volume to {mv_int}')
 
     lines = [
         "🔊 AirPlay Multi-Room Audio Matrix",
         "=" * 42,
     ]
-    if 0 <= master_volume <= 100:
-        lines.append(f"Master Playback Volume: {master_volume}%\n")
+    if 0 <= mv_int <= 100:
+        lines.append(f"Master Playback Volume: {mv_int}%\n")
 
     lines.append("Active AirPlay Speaker Setup:")
     for d in all_devices:
@@ -2975,29 +3160,30 @@ def _auto_dj_worker(playlist_name: str, style: str, target_bpm: int):
     last_known_pos = 0.0
     
     def fetch_playlist_tracks():
-        if not playlist_name:
-            target_spec = 'library playlist 1'
-        else:
-            esc_p = playlist_name.replace('"', '\\"')
-            target_spec = f'playlist "{esc_p}"'
-            
-        script = f"""
-        tell application "Music"
-            try
-                set p to {target_spec}
-                set trkList to tracks of p
-                set outList to {{}}
-                repeat with trk in trkList
-                    set end of outList to (id of trk as string) & ":::" & (name of trk) & ":::" & (artist of trk) & ":::" & (duration of trk as string)
-                end repeat
-                set AppleScript's text item delimiters to "|||"
-                return outList as text
-            on error
-                return ""
-            end try
-        end tell
+        script = """
+        on run argv
+            set pName to item 1 of argv
+            tell application "Music"
+                try
+                    if pName is not "" then
+                        set p to playlist pName
+                    else
+                        set p to library playlist 1
+                    end if
+                    set trkList to tracks of p
+                    set outList to {}
+                    repeat with trk in trkList
+                        set end of outList to (id of trk as string) & ":::" & (name of trk) & ":::" & (artist of trk) & ":::" & (duration of trk as string)
+                    end repeat
+                    set AppleScript's text item delimiters to "|||"
+                    return outList as text
+                on error
+                    return ""
+                end try
+            end tell
+        end run
         """
-        raw = run_applescript(script).strip()
+        raw = run_applescript(script, [playlist_name]).strip()
         if not raw:
             return []
             
@@ -3100,30 +3286,38 @@ def _auto_dj_worker(playlist_name: str, style: str, target_bpm: int):
                 with _auto_dj_lock:
                     _auto_dj_state["next_up"] = f"{next_t['name']} - {next_t['artist']}"
                 
-                esc_name = playlist_name.replace('"', '\\"')
-                target_spec = f'playlist "{esc_name}"' if playlist_name else 'library playlist 1'
+                next_id = int(next_t['id'])
+                bpm_int = int(target_bpm)
                 target_exit = max(0.0, natural_exit - 0.12)
-                bpm_clause = f'set bpm of nextTrk to {target_bpm}' if target_bpm > 0 else ""
+                bpm_clause = f'set bpm of nextTrk to {bpm_int}' if bpm_int > 0 else ""
                 
                 transition_script = f"""
-                tell application "Music"
-                    try
-                        set nextTrk to (first track of {target_spec} whose id is {next_t['id']})
-                        set start of nextTrk to 0.0
-                        {bpm_clause}
-                        
-                        repeat while player position < {target_exit:.2f}
-                            delay 0.05
-                        end repeat
-                        
-                        play nextTrk
-                        return "SUCCESS"
-                    on error e
-                        return "ERROR: " & e
-                    end try
-                end tell
+                on run argv
+                    set pName to item 1 of argv
+                    tell application "Music"
+                        try
+                            if pName is not "" then
+                                set targetP to playlist pName
+                            else
+                                set targetP to library playlist 1
+                            end if
+                            set nextTrk to (first track of targetP whose id is {next_id})
+                            set start of nextTrk to 0.0
+                            {bpm_clause}
+                            
+                            repeat while player position < {target_exit:.2f}
+                                delay 0.05
+                            end repeat
+                            
+                            play nextTrk
+                            return "SUCCESS"
+                        on error e
+                            return "ERROR: " & e
+                        end try
+                    end tell
+                end run
                 """
-                res = run_applescript(transition_script)
+                res = run_applescript(transition_script, [playlist_name])
                 if "SUCCESS" in res:
                     played_ids.add(next_t["id"])
                     with _auto_dj_lock:
